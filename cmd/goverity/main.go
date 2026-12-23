@@ -23,6 +23,7 @@ commands:
   latest <module>             print the proxy's @latest .info
   list   <module>             list known versions
   mod    <module>@<version>   print the go.mod served by the proxy
+  check  <module>@<version>   verify the proxy's copy against the source repository
 `
 
 // errUsage marks errors that should print usage and exit 2.
@@ -44,15 +45,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch cmd {
 	case "info", "latest", "list", "mod":
 		err = runProxy(ctx, cmd, rest, stdout)
+	case "check":
+		err = runCheck(ctx, rest, stdout, stderr)
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usage)
 		return 0
 	default:
 		err = fmt.Errorf("%w: unknown command %q", errUsage, cmd)
 	}
+	var ee exitError
 	switch {
 	case err == nil:
 		return 0
+	case errors.As(err, &ee):
+		return ee.code
 	case errors.Is(err, errUsage):
 		fmt.Fprintf(stderr, "goverity: %v\n\n%s", err, usage)
 		return 2
