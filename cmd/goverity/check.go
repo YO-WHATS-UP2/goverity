@@ -15,8 +15,8 @@ import (
 	"github.com/YO-WHATS-UP2/goverity/internal/diagnose"
 	"github.com/YO-WHATS-UP2/goverity/internal/proxy"
 	"github.com/YO-WHATS-UP2/goverity/internal/sumdb"
-	"github.com/YO-WHATS-UP2/goverity/internal/verify/source"
 	"github.com/YO-WHATS-UP2/goverity/internal/vcs"
+	"github.com/YO-WHATS-UP2/goverity/internal/verify/source"
 )
 
 // exitError carries a specific exit status without an error message.
