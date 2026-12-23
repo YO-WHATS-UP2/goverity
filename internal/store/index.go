@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"github.com/jackc/pgx/v5/pgconn"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +29,24 @@ func (s *Store) Cursor(ctx context.Context, feed string) (time.Time, bool, error
 // add new modules and versions. ON CONFLICT DO NOTHING makes it
 // idempotent: overlapping pages and re-runs are harmless.
 func (s *Store) Apply(ctx context.Context, feed string, entries []index.Entry, next time.Time) (int64, error) {
+	// Concurrent backfill shards can still collide on the same rows; the
+	// batch is idempotent, so a deadlock victim simply runs again.
+	for attempt := 1; ; attempt++ {
+		added, err := s.apply(ctx, feed, entries, next)
+		var pe *pgconn.PgError
+		if err != nil && attempt < 5 && errors.As(err, &pe) && (pe.Code == "40P01" || pe.Code == "40001") {
+			select {
+			case <-ctx.Done():
+				return 0, ctx.Err()
+			case <-time.After(time.Duration(attempt*attempt) * 50 * time.Millisecond):
+			}
+			continue
+		}
+		return added, err
+	}
+}
+
+func (s *Store) apply(ctx context.Context, feed string, entries []index.Entry, next time.Time) (int64, error) {
 	var added int64
 	err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if len(entries) > 0 {
@@ -45,12 +64,15 @@ func (s *Store) Apply(ctx context.Context, feed string, entries []index.Entry, n
 				return err
 			}
 			// Insert only paths not already known; filtering first avoids
-			// burning identity values on conflicts.
+			// burning identity values on conflicts. ORDER BY makes every
+			// transaction take unique-index locks in the same order, so
+			// concurrent shards don't deadlock on shared new modules.
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO modules (path, first_seen)
 				SELECT s.path, min(s.ts) FROM index_stage s
 				WHERE NOT EXISTS (SELECT 1 FROM modules m WHERE m.path = s.path)
 				GROUP BY s.path
+				ORDER BY s.path
 				ON CONFLICT (path) DO NOTHING`); err != nil {
 				return err
 			}
@@ -59,6 +81,7 @@ func (s *Store) Apply(ctx context.Context, feed string, entries []index.Entry, n
 				SELECT m.id, s.version, min(s.ts)
 				FROM index_stage s JOIN modules m ON m.path = s.path
 				GROUP BY m.id, s.version
+				ORDER BY m.id, s.version
 				ON CONFLICT (module_id, version) DO NOTHING`)
 			if err != nil {
 				return err

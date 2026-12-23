@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"golang.org/x/sync/errgroup"
 	"math/rand/v2"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -126,5 +128,42 @@ func TestApplyEmptyBatchMovesCursor(t *testing.T) {
 	}
 	if cur, ok, _ := s.Cursor(ctx, "f"); !ok || !cur.Equal(ts(9)) {
 		t.Errorf("cursor = %v %v", cur, ok)
+	}
+}
+
+func TestApplyConcurrentOverlap(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	base := time.Date(2021, 1, 1, 0, 0, 0, 0, time.UTC)
+	// Every worker inserts the same n new modules, in a different order.
+	// (A guard, not a reproducer: the production deadlock needs the
+	// HashAggregate plan Postgres only picks on large tables.)
+	const n = 2000
+	const workers = 8
+	var g errgroup.Group
+	for w := 0; w < workers; w++ {
+		var batch []index.Entry
+		for i := 0; i < n; i++ {
+			j := (i*7 + w*3137) % n
+			batch = append(batch, index.Entry{Path: fmt.Sprintf("example.com/m%03d", j), Version: fmt.Sprintf("v1.0.%d", w), Timestamp: base.Add(time.Duration(j) * time.Second)})
+		}
+		if w%2 == 1 {
+			slices.Reverse(batch)
+		}
+		feed := fmt.Sprintf("shard%d", w)
+		g.Go(func() error {
+			_, err := s.Apply(ctx, feed, batch, base)
+			return err
+		})
+	}
+	if err := g.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Stats(ctx, "shard0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Modules != n || st.Versions != n*workers {
+		t.Errorf("modules=%d versions=%d, want %d and %d", st.Modules, st.Versions, n, n*workers)
 	}
 }
