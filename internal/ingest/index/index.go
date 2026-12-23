@@ -43,7 +43,7 @@ func NewClient() *Client {
 		URL:         DefaultURL,
 		HTTP:        &http.Client{Timeout: 60 * time.Second},
 		UserAgent:   "goverity/dev (+https://github.com/YO-WHATS-UP2/goverity)",
-		MaxRetries:  5,
+		MaxRetries:  10, // a backfill runs for hours; ride out slow spells
 		BackoffBase: 500 * time.Millisecond,
 	}
 }
@@ -60,7 +60,11 @@ func (c *Client) Page(ctx context.Context, since time.Time, limit int) ([]Entry,
 	var lastErr error
 	for attempt := 0; attempt <= c.MaxRetries; attempt++ {
 		if attempt > 0 {
-			d := time.Duration(rand.Int64N(int64(c.BackoffBase<<attempt) + 1))
+			max := c.BackoffBase << attempt
+			if max > 30*time.Second || max <= 0 {
+				max = 30 * time.Second
+			}
+			d := time.Duration(rand.Int64N(int64(max)) + 1)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()

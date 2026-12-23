@@ -86,10 +86,12 @@ func (t *Tailer) Run(ctx context.Context) error {
 
 func (t *Tailer) fetch(ctx context.Context, since time.Time, out chan<- page) error {
 	for {
+		began := time.Now()
 		entries, err := t.Client.Page(ctx, since, t.PageSize)
 		if err != nil {
 			return err
 		}
+		t.Logger.Debug("index: page", "feed", t.Feed, "since", since, "n", len(entries), "took", time.Since(began).Round(time.Millisecond))
 		p := page{entries: entries, next: since, last: len(entries) < t.PageSize}
 		if !t.Until.IsZero() {
 			// Entries are in timestamp order: keep the prefix before Until.

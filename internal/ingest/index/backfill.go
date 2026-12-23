@@ -31,8 +31,9 @@ func Backfill(ctx context.Context, c *Client, sink Sink, feed string, from, to t
 		return nil
 	}
 
+	logger.Info("index: backfill starting", "workers", workers, "from", from, "to", to)
 	g, gctx := errgroup.WithContext(ctx)
-	g.SetLimit(workers)
+	g.SetLimit(workers) // g.Go blocks while `workers` shards are running
 	shards := 0
 	for start := from; start.Before(to); start = start.AddDate(0, 1, 0) {
 		end := start.AddDate(0, 1, 0)
@@ -51,7 +52,6 @@ func Backfill(ctx context.Context, c *Client, sink Sink, feed string, from, to t
 		shards++
 		g.Go(func() error { return shard.Run(gctx) })
 	}
-	logger.Info("index: backfill started", "shards", shards, "workers", workers, "from", from, "to", to)
 	if err := g.Wait(); err != nil {
 		return err
 	}
@@ -64,6 +64,6 @@ func Backfill(ctx context.Context, c *Client, sink Sink, feed string, from, to t
 			return err
 		}
 	}
-	logger.Info("index: backfill complete", "to", to)
+	logger.Info("index: backfill complete", "shards", shards, "to", to)
 	return nil
 }

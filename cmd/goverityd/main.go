@@ -56,10 +56,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	poll := fs.Duration("poll", time.Minute, "ingest: wait between polls once caught up")
 	backfill := fs.Bool("backfill", false, "ingest: first copy history in parallel monthly shards")
 	workers := fs.Int("workers", 6, "ingest: concurrent shards during -backfill")
+	verbose := fs.Bool("v", false, "debug logging")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 2
 	}
-	logger := slog.New(slog.NewTextHandler(stderr, nil))
+	level := slog.LevelInfo
+	if *verbose {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 
 	var err error
 	switch cmd {
