@@ -1,0 +1,114 @@
+// Package index reads index.golang.org, the feed of every module version
+// the Go module mirror has seen, in the order it first saw them.
+package index
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+)
+
+// DefaultURL is the public module index.
+const DefaultURL = "https://index.golang.org/index"
+
+// MaxPage is the largest page the index serves.
+const MaxPage = 2000
+
+// Entry is one line of the index.
+type Entry struct {
+	Path      string
+	Version   string
+	Timestamp time.Time
+}
+
+// Client fetches pages of the index.
+type Client struct {
+	URL         string
+	HTTP        *http.Client
+	UserAgent   string
+	MaxRetries  int
+	BackoffBase time.Duration
+}
+
+// NewClient returns a client for the public index.
+func NewClient() *Client {
+	return &Client{
+		URL:         DefaultURL,
+		HTTP:        &http.Client{Timeout: 60 * time.Second},
+		UserAgent:   "goverity/dev (+https://github.com/YO-WHATS-UP2/goverity)",
+		MaxRetries:  5,
+		BackoffBase: 500 * time.Millisecond,
+	}
+}
+
+// Page returns up to limit entries with Timestamp >= since. A zero since
+// starts at the beginning of the index.
+func (c *Client) Page(ctx context.Context, since time.Time, limit int) ([]Entry, error) {
+	q := url.Values{"limit": {strconv.Itoa(limit)}}
+	if !since.IsZero() {
+		q.Set("since", since.UTC().Format(time.RFC3339Nano))
+	}
+	u := c.URL + "?" + q.Encode()
+
+	var lastErr error
+	for attempt := 0; attempt <= c.MaxRetries; attempt++ {
+		if attempt > 0 {
+			d := time.Duration(rand.Int64N(int64(c.BackoffBase<<attempt) + 1))
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(d):
+			}
+		}
+		entries, retry, err := c.fetch(ctx, u)
+		if err == nil {
+			return entries, nil
+		}
+		if !retry || ctx.Err() != nil {
+			return nil, err
+		}
+		lastErr = err
+	}
+	return nil, fmt.Errorf("index: gave up after %d attempts: %w", c.MaxRetries+1, lastErr)
+}
+
+func (c *Client) fetch(ctx context.Context, u string) (entries []Entry, retry bool, err error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, false, err
+	}
+	req.Header.Set("User-Agent", c.UserAgent)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, true, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		retry := resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500
+		return nil, retry, fmt.Errorf("GET %s: %s: %s", u, resp.Status, msg)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		if len(sc.Bytes()) == 0 {
+			continue
+		}
+		var e Entry
+		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
+			return nil, false, fmt.Errorf("index line %q: %w", sc.Text(), err)
+		}
+		entries = append(entries, e)
+	}
+	if err := sc.Err(); err != nil {
+		return nil, true, err // truncated body: worth retrying
+	}
+	return entries, false, nil
+}
