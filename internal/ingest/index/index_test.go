@@ -88,6 +88,27 @@ func TestPageRetries(t *testing.T) {
 	}
 }
 
+func TestPageRetriesTruncatedBody(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		io.WriteString(w, `{"Path":"example.com/a","Version":"v1.0.0","Timestamp":"2020-01-01T00:00:00Z"}`+"\n")
+		if calls == 1 {
+			io.WriteString(w, `{"Path":"example.com/b","Version":"v1.0.0","Timest`) // connection cut
+			return
+		}
+		io.WriteString(w, `{"Path":"example.com/b","Version":"v1.0.0","Timestamp":"2020-01-02T00:00:00Z"}`+"\n")
+	}))
+	defer srv.Close()
+	got, err := testClient(srv.URL).Page(context.Background(), time.Time{}, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || calls != 2 {
+		t.Errorf("got %d entries after %d calls, want 2 after 2", len(got), calls)
+	}
+}
+
 // memSink is an in-memory Sink with the same idempotency as the store.
 type memSink struct {
 	mu       sync.Mutex

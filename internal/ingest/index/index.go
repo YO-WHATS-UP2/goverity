@@ -107,7 +107,10 @@ func (c *Client) fetch(ctx context.Context, u string) (entries []Entry, retry bo
 		}
 		var e Entry
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return nil, false, fmt.Errorf("index line %q: %w", sc.Text(), err)
+			// Usually a connection cut mid-line: the scanner hands back the
+			// partial last line without an error. Retrying is cheap, and a
+			// line that is really malformed still fails after MaxRetries.
+			return nil, true, fmt.Errorf("index line %q: %w", sc.Text(), err)
 		}
 		entries = append(entries, e)
 	}
