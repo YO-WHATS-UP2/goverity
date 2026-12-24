@@ -2,6 +2,7 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -72,6 +73,7 @@ func testClient(url string) *Client {
 	c := NewClient()
 	c.URL = url
 	c.BackoffBase = time.Millisecond
+	c.MaxBackoff = 5 * time.Millisecond
 	return c
 }
 
@@ -85,6 +87,34 @@ func TestPageRetries(t *testing.T) {
 	}
 	if len(got) != 3 || got[0].Version != "v1.0.0" {
 		t.Errorf("got %+v", got)
+	}
+}
+
+func TestPageRetriesForever(t *testing.T) {
+	f := &fakeIndex{entries: makeEntries(5), fail: 15}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	c := testClient(srv.URL)
+	c.MaxRetries = -1
+	retries := 0
+	c.OnRetry = func(int, error) { retries++ }
+	if _, err := c.Page(context.Background(), time.Time{}, 3); err != nil {
+		t.Fatal(err)
+	}
+	if retries != 15 {
+		t.Errorf("OnRetry called %d times, want 15", retries)
+	}
+
+	// Still stops promptly when cancelled.
+	f2 := &fakeIndex{entries: makeEntries(5), fail: 1 << 30}
+	srv2 := httptest.NewServer(f2)
+	defer srv2.Close()
+	c2 := testClient(srv2.URL)
+	c2.MaxRetries = -1
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := c2.Page(ctx, time.Time{}, 3); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want deadline exceeded", err)
 	}
 }
 

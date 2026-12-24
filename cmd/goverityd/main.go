@@ -78,6 +78,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 					return err
 				}
 				client := index.NewClient()
+				// A daemon outlives index outages: retry until stopped,
+				// and say so in the log.
+				client.MaxRetries = -1
+				client.OnRetry = func(attempt int, err error) {
+					logger.Warn("index: retrying", "attempt", attempt, "err", err)
+				}
 				if *backfill {
 					// Up to the start of the current month; the normal
 					// tailer takes it from there.

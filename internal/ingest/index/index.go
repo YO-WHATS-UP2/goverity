@@ -30,11 +30,16 @@ type Entry struct {
 
 // Client fetches pages of the index.
 type Client struct {
-	URL         string
-	HTTP        *http.Client
-	UserAgent   string
+	URL       string
+	HTTP      *http.Client
+	UserAgent string
+	// MaxRetries is how many times a failed page is retried; negative
+	// means until ctx is done, for a daemon that must outlast outages.
 	MaxRetries  int
 	BackoffBase time.Duration
+	MaxBackoff  time.Duration // cap on one wait; zero means 30s
+	// OnRetry, if set, is called before each retry with the failure.
+	OnRetry func(attempt int, err error)
 }
 
 // NewClient returns a client for the public index.
@@ -58,11 +63,18 @@ func (c *Client) Page(ctx context.Context, since time.Time, limit int) ([]Entry,
 	u := c.URL + "?" + q.Encode()
 
 	var lastErr error
-	for attempt := 0; attempt <= c.MaxRetries; attempt++ {
+	for attempt := 0; c.MaxRetries < 0 || attempt <= c.MaxRetries; attempt++ {
 		if attempt > 0 {
-			max := c.BackoffBase << attempt
-			if max > 30*time.Second || max <= 0 {
-				max = 30 * time.Second
+			if c.OnRetry != nil {
+				c.OnRetry(attempt, lastErr)
+			}
+			limit := c.MaxBackoff
+			if limit <= 0 {
+				limit = 30 * time.Second
+			}
+			max := c.BackoffBase << min(attempt, 30)
+			if max > limit || max <= 0 {
+				max = limit
 			}
 			d := time.Duration(rand.Int64N(int64(max)) + 1)
 			select {
