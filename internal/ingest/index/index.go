@@ -46,11 +46,28 @@ type Client struct {
 func NewClient() *Client {
 	return &Client{
 		URL:         DefaultURL,
-		HTTP:        &http.Client{Timeout: 60 * time.Second},
+		HTTP:        &http.Client{Timeout: 60 * time.Second, Transport: newTransport()},
 		UserAgent:   "goverity/dev (+https://github.com/YO-WHATS-UP2/goverity)",
 		MaxRetries:  10, // a backfill runs for hours; ride out slow spells
 		BackoffBase: 500 * time.Millisecond,
 	}
+}
+
+// newTransport is http.DefaultTransport with HTTP/2 health checks.
+//
+// Every request to one host shares a single HTTP/2 connection. When the
+// network path under it dies silently (seen on a long backfill: 5 KB
+// stuck in the send queue, all six shards timing out for 11 minutes
+// while curl worked), TCP takes many minutes to notice. A ping after 15s
+// of silence, with 10s to answer, closes the dead connection so the next
+// retry dials a fresh one.
+func newTransport() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{
+		SendPingTimeout: 15 * time.Second,
+		PingTimeout:     10 * time.Second,
+	}
+	return t
 }
 
 // Page returns up to limit entries with Timestamp >= since. A zero since
