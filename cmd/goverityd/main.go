@@ -85,10 +85,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 					logger.Warn("index: retrying", "attempt", attempt, "err", err)
 				}
 				if *backfill {
-					// Up to the start of the current month; the normal
-					// tailer takes it from there.
+					// Up to the start of today; the normal tailer only
+					// has to catch up the last few hours.
 					now := time.Now().UTC()
-					to := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC)
+					to := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 					if err := index.Backfill(ctx, client, s, indexFeed, index.IndexStart, to, *workers, *batch, logger); err != nil {
 						return err
 					}

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -285,7 +286,7 @@ func TestBackfillShards(t *testing.T) {
 	if len(sink.versions) != want {
 		t.Errorf("stored %d, want %d (nothing at or after 'to')", len(sink.versions), want)
 	}
-	for _, f := range []string{"idx@2020-01", "idx@2020-02", "idx@2020-03"} {
+	for _, f := range []string{"idx@2020-01-01", "idx@2020-01-15", "idx@2020-02-22", "idx@2020-03-15"} {
 		if _, ok := sink.cursors[f]; !ok {
 			t.Errorf("no cursor for shard %s", f)
 		}
@@ -301,5 +302,43 @@ func TestBackfillShards(t *testing.T) {
 	}
 	if len(sink.versions) != len(all) {
 		t.Errorf("after tail: %d, want %d", len(sink.versions), len(all))
+	}
+}
+
+func TestShardRanges(t *testing.T) {
+	d := func(m time.Month, day int) time.Time { return time.Date(2020, m, day, 0, 0, 0, 0, time.UTC) }
+	got := shardRanges(d(1, 1), d(2, 10))
+	want := []timeRange{{d(1, 1), d(1, 8)}, {d(1, 8), d(1, 15)}, {d(1, 15), d(1, 22)}, {d(1, 22), d(2, 1)}, {d(2, 1), d(2, 8)}, {d(2, 8), d(2, 10)}}
+	if !slices.Equal(got, want) {
+		t.Errorf("got %v\nwant %v", got, want)
+	}
+}
+
+func TestBackfillHonoursMonthlyCursors(t *testing.T) {
+	base := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+	var all []Entry
+	for i := 0; i < 600; i++ { // one every 2h: Jan 1 .. Feb 20
+		all = append(all, Entry{Path: fmt.Sprintf("example.com/m%d", i), Version: "v1.0.0", Timestamp: base.Add(time.Duration(i) * 2 * time.Hour)})
+	}
+	f := &fakeIndex{entries: all}
+	srv := httptest.NewServer(f)
+	defer srv.Close()
+	jan20 := time.Date(2020, 1, 20, 0, 0, 0, 0, time.UTC)
+	feb := time.Date(2020, 2, 1, 0, 0, 0, 0, time.UTC)
+	// An older monthly run finished January up to the 20th.
+	sink := &memSink{cursors: map[string]time.Time{"idx@2020-01": jan20}}
+	if err := Backfill(context.Background(), testClient(srv.URL), sink, "idx", base, feb, 3, 2, quietLogger()); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range all {
+		_, have := sink.versions[e.Path+"@"+e.Version]
+		if want := !e.Timestamp.Before(jan20) && e.Timestamp.Before(feb); have != want {
+			t.Fatalf("%v: stored=%v, want %v", e.Timestamp, have, want)
+		}
+	}
+	for _, skipped := range []string{"idx@2020-01-01", "idx@2020-01-08"} {
+		if _, ok := sink.cursors[skipped]; ok {
+			t.Errorf("shard %s ran although the monthly cursor covered it", skipped)
+		}
 	}
 }
